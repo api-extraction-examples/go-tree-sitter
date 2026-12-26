@@ -49,11 +49,27 @@
  * reserved('nothing', $.name), for `const NAMESPACE` and `const MIXED`.
  * Upstream: cabf8bf, in v0.25.2.
  *
+ * scanner.h is patched as well:
+ *   - Any character that is not part of a name ends the closing tag of a
+ *     heredoc or nowdoc, as in `HTML]` and `SQL.PHP_EOL`. Upstream:
+ *     3027631, in v0.25.0.
+ *   - The closing tag of a heredoc must begin its line, by get_column, so
+ *     that its word after an interpolated variable is text. get_column
+ *     reads the line again, so a heredoc whose lines hold the word inside
+ *     them more than MAX_COLUMN_CHECKS times goes by the character after
+ *     the tag from there on; tags_inside_lines counts them in the byte of
+ *     the state that end_word_indentation_allowed left unused. Upstream
+ *     solves this with a new-line token of the scanner in v0.26.0.
+ *   - deserialize clears the heredoc stack, which grew by an entry per
+ *     heredoc until the saved state overflowed; HEREDOC_END keeps the
+ *     popped entry while deleting it. Upstream: dfa413f and 8b7d062, in
+ *     v0.25.0.
+ *
  * Generated with tree-sitter CLI 0.25.10 and `--abi 14`, which reproduces
  * this table byte for byte.
  *
- * Re-apply all seven patches before overwriting this file on future
- * upstream upgrades.
+ * Re-apply the patches that the new baseline lacks, those of scanner.h
+ * included, before overwriting these files on future upstream upgrades.
  */
 
 #include "tree_sitter/parser.h"
