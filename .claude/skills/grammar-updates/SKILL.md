@@ -96,7 +96,7 @@ of setting a flag to a falsey value cannot silently turn the protection off.
 ## After any update
 
 Run the grammar's Go binding tests. For a patched grammar also run the upstream
-corpus with `tree-sitter test`, expecting the full count to pass rather than
-merely no new failures, and confirm every patch in the header block still
-applies. A regenerated table can silently drop one. Update the header block if
-the patch set changed.
+corpus with `tree-sitter test`, expecting every case to pass but those the header
+block records as failing, rather than merely no new failures, and confirm every
+patch in the header block still applies. A regenerated table can silently drop
+one. Update the header block if the patch set changed.

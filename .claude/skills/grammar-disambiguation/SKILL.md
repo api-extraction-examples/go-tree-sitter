@@ -84,7 +84,7 @@ _argument_name: $ => seq(
 
 C# has two rules serving this role:
 
-- `_reserved_identifier`, the general keyword-as-bareword-identifier list. Upstream maintains this one; the local patch that used to extend it has been retired (see the precedence note below).
+- `_reserved_identifier`, the general keyword-as-bareword-identifier list. Upstream maintains this one; a local patch (Patch J) extends it with `with`, `partial` and `required`.
 - `_argument_name_keyword` (Patch C), a surgical list for named-argument labels only, and still a local patch. `async` and `await` live here rather than in `_reserved_identifier`, because the upstream Async-Lambda corpus test depends on `async` reducing as a `(modifier)` in lambda position. Widening the general list would break it.
 
 That split is the general lesson: prefer the narrowest rule that covers the failing context. A keyword valid as an argument label is not necessarily valid as a bareword everywhere.
@@ -159,7 +159,7 @@ The response is the key diagnostic:
 
 The competing rule is **left-recursive through a broad rule** such as `$.expression`. Both readings are complete parses of the same span, so the ambiguity is resolved when the tables are built rather than left to runtime.
 
-In C#, `postfix_unary_expression` is `seq($.expression, choice('++', '--', '!'))`, and `expression` includes `lvalue_expression`, which includes the aliased pointer indirection. So `*p` can always reduce as a deref and then be consumed as the `$.expression` of an outer postfix. The parser never needs the alternative, so it never keeps it.
+In C#, `postfix_unary_expression` was, upstream, `seq($.expression, choice('++', '--', '!'))`, and `expression` includes `lvalue_expression`, which includes the aliased pointer indirection. So `*p` can always reduce as a deref and then be consumed as the `$.expression` of an outer postfix. The parser never needs the alternative, so it never keeps it.
 
 Precedence cannot arbitrate a decision that was never left open. This is the trap: raising precedence looks like the obvious fix and silently does nothing.
 
@@ -198,7 +198,7 @@ Three properties make this work:
 2. **A distinguishable LR item.** `* _postfix_incdec_operand` is its own production, so precedence has something to rank.
 3. **Aliased.** Consumers still see `postfix_unary_expression`; no new node kind enters the public AST.
 
-Note the asymmetry in that example. The prefix case (`*--p`) needed only `$.prefix_unary_expression` added to the operand choice, because prefix rules are not left-recursive. Only the postfix side needed a dedicated production. Do not assume the mirrored case needs the same treatment.
+The example's `$.prefix_unary_expression` and `$.cast_expression` have since given way to rules of their own, `_pointer_unary_operand` and `_pointer_cast_expression`. A prefix rule is not left-recursive, but `prefix_unary_expression` and `cast_expression` end in `$.expression`, which is costly under `*` (see the cost check). Check what an operand ends in, not only what it starts with.
 
 ### Cost check
 
@@ -219,7 +219,7 @@ Fixing the nesting changes the tree for source that already parsed. `f(*p++)` pr
 ## After fixing, either class
 
 1. Regenerate: `tree-sitter generate`
-2. Run the upstream corpus: `tree-sitter test` (expect the full count to pass, not merely "no new failures")
+2. Run the upstream corpus: `tree-sitter test` (expect every case to pass but those the `parser.c` header records as failing, not merely "no new failures")
 3. Re-run the class-1 keyword sweep, or the class-2 does/does-not-fail table, and confirm zero failures
 4. Confirm every other local patch still works; a regenerated table can silently drop one
 5. Add regression tests to the corpus
