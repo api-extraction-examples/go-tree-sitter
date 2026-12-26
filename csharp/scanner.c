@@ -451,9 +451,12 @@ bool tree_sitter_c_sharp_external_scanner_scan(void *payload, TSLexer *lexer, co
                     lexer->result_symbol = INTERPOLATION_RAW_START;
                     interpolation.string_type |= RAW;
                     array_push(&scanner->interpolation_stack, interpolation);
+                } else {
+                    // Exactly two quotes: an empty regular interpolated string, `$""`. It still
+                    // needs an interpolation on the stack for the start and end quotes to use.
+                    interpolation.string_type |= REGULAR;
+                    array_push(&scanner->interpolation_stack, interpolation);
                 }
-                // If we find 1 or 3 quotes, we push an interpolation.
-                // If there's only two quotes, that's just an empty string
             } else {
                 interpolation.string_type |= REGULAR;
                 array_push(&scanner->interpolation_stack, interpolation);
@@ -485,22 +488,68 @@ bool tree_sitter_c_sharp_external_scanner_scan(void *payload, TSLexer *lexer, co
     if (valid_symbols[INTERPOLATION_END_QUOTE] && scanner->interpolation_stack.size > 0) {
         Interpolation *current_interpolation = array_back(&scanner->interpolation_stack);
 
-        while (lexer->lookahead == '"') {
+        if (is_raw(current_interpolation)) {
+            while (lexer->lookahead == '"') {
+                advance(lexer);
+                quote_count++;
+            }
+
+            if (quote_count == current_interpolation->quote_count) {
+                lexer->result_symbol = INTERPOLATION_END_QUOTE;
+                array_pop(&scanner->interpolation_stack);
+                return true;
+            }
+
+            did_advance = quote_count > 0;
+        } else if (lexer->lookahead == '"') {
+            // A regular or verbatim string ends at ONE quote. Counting the whole run of quotes
+            // (as a raw string must) misread a verbatim `""` escape that follows a hole or the
+            // start quote: in `$@"a ""{t}"""` the `"""` after `{t}` counted three, matched
+            // nothing, and the content then ran past the real end of the string.
             advance(lexer);
-            quote_count++;
+            if (!is_verbatim(current_interpolation) || lexer->lookahead != '"') {
+                lexer->result_symbol = INTERPOLATION_END_QUOTE;
+                array_pop(&scanner->interpolation_stack);
+                return true;
+            }
+            // `""` in a verbatim string is an escaped quote: both quotes are string content.
+            advance(lexer);
+            did_advance = true;
         }
-
-        if (quote_count == current_interpolation->quote_count) {
-            lexer->result_symbol = INTERPOLATION_END_QUOTE;
-            array_pop(&scanner->interpolation_stack);
-            return true;
-        }
-
-        did_advance = quote_count > 0;
     }
 
-    if (valid_symbols[INTERPOLATION_OPEN_BRACE] && scanner->interpolation_stack.size > 0) {
+    // A brace token never starts after quotes taken above: those quotes are string content, and a
+    // brace token here would span them (`$@"{a}""{b}"` read `""{` as the hole's brace).
+    if (valid_symbols[INTERPOLATION_OPEN_BRACE] && scanner->interpolation_stack.size > 0 && !did_advance) {
         Interpolation *current_interpolation = array_back(&scanner->interpolation_stack);
+
+        // In a raw string, a hole opens with the LAST `$`-count braces of a run, and any braces
+        // before them are content: in `$$"""{{{x}}}"""` the first `{` is text and `{{x}}` is the
+        // hole. A shorter run is all content.
+        if (is_raw(current_interpolation) && lexer->lookahead == '{') {
+            uint32_t run = 0;
+            while (lexer->lookahead == '{') {
+                advance(lexer);
+                run++;
+                if (run == 1) lexer->mark_end(lexer);
+            }
+            if (run == current_interpolation->dollar_count) {
+                lexer->mark_end(lexer);
+                current_interpolation->open_brace_count = run;
+                lexer->result_symbol = INTERPOLATION_OPEN_BRACE;
+                return true;
+            }
+            if (!valid_symbols[INTERPOLATION_STRING_CONTENT]) return false;
+            // A run of twice as many braces is an error in C#. It is all content here, as reading it
+            // brace by brace would take time quadratic in its length.
+            if (run > current_interpolation->dollar_count && run < 2 * (uint32_t)current_interpolation->dollar_count) {
+                // Just the first brace, which was marked above; the next scan starts one brace on.
+                lexer->result_symbol = INTERPOLATION_STRING_CONTENT;
+                return true;
+            }
+            // Too few braces for a hole, or too many: carry on reading content after them.
+            did_advance = true;
+        }
 
         while (lexer->lookahead == '{' && brace_advanced < current_interpolation->dollar_count) {
             advance(lexer);
@@ -515,7 +564,7 @@ bool tree_sitter_c_sharp_external_scanner_scan(void *payload, TSLexer *lexer, co
         }
     }
 
-    if (valid_symbols[INTERPOLATION_CLOSE_BRACE] && scanner->interpolation_stack.size > 0) {
+    if (valid_symbols[INTERPOLATION_CLOSE_BRACE] && scanner->interpolation_stack.size > 0 && !did_advance) {
         uint8_t brace_advanced = 0;
         Interpolation *current_interpolation = array_back(&scanner->interpolation_stack);
 
@@ -561,17 +610,19 @@ bool tree_sitter_c_sharp_external_scanner_scan(void *payload, TSLexer *lexer, co
                 }
 
                 if (lexer->lookahead == '{') {
+                    // Content ends before a run of braces long enough to open a hole (see the
+                    // brace token above, which splits such a run); a shorter run is content.
                     lexer->mark_end(lexer);
-
-                    while (lexer->lookahead == '{' && brace_advanced < current_interpolation->open_brace_count) {
+                    uint32_t run = 0;
+                    while (lexer->lookahead == '{') {
                         advance(lexer);
-                        brace_advanced++;
+                        run++;
                     }
-
-                    if (brace_advanced == current_interpolation->open_brace_count &&
-                        (brace_advanced == 0 || lexer->lookahead != '{')) {
+                    if (run >= current_interpolation->dollar_count) {
                         return did_advance;
                     }
+                    did_advance = true;
+                    continue;
                 }
             }
 
@@ -599,6 +650,17 @@ bool tree_sitter_c_sharp_external_scanner_scan(void *payload, TSLexer *lexer, co
                         (brace_advanced == 0 || lexer->lookahead != '{')) {
                         return did_advance;
                     }
+                    // `{{` is an escaped brace, and both braces are content. Take the second one
+                    // here and start counting again, so a `{` straight after the escape can still
+                    // open a hole: in `$"{{{x}}}"` the third `{` starts `{x}`. Without the reset
+                    // `brace_advanced` stays at the limit, the third `{` is read as content too,
+                    // and the hole's expression becomes string text.
+                    if (lexer->lookahead == '{') {
+                        advance(lexer);
+                        brace_advanced = 0;
+                        did_advance = true;
+                        continue;
+                    }
                 }
             }
 
@@ -621,6 +683,13 @@ bool tree_sitter_c_sharp_external_scanner_scan(void *payload, TSLexer *lexer, co
                         (brace_advanced == 0 || lexer->lookahead != '{')) { // if we're in a brace we're not allowed to
                                                                             // collect more than the open_brace_count
                         return did_advance;
+                    }
+                    // An escaped `{{`: see the verbatim branch above.
+                    if (lexer->lookahead == '{') {
+                        advance(lexer);
+                        brace_advanced = 0;
+                        did_advance = true;
+                        continue;
                     }
                 }
             }

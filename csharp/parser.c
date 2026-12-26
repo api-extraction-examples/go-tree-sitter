@@ -6,12 +6,13 @@
  * as of v0.23.5, the newest tag at the time.
  *
  * The patches below must be re-applied whenever this file is regenerated
- * from this baseline. Upstream has since taken in all but Patch C and the
- * nested cast under `*` of Patch B, most of them in a form close to the one
- * here, so moving the baseline to v0.25.1 or later leaves only those two to
- * re-apply. That release also reshapes trees that the consumers read
- * (directives, conditional access, documentation comments, file-scoped
- * namespaces, deconstruction), so it needs their converters changed with it.
+ * from this baseline. Upstream has since taken in all but Patch C, the
+ * nested cast under `*` of Patch B and scanner.c's linear reading of long
+ * brace runs, most of them in a form close to the one here, so moving the
+ * baseline to v0.25.1 or later leaves only those three to re-apply. That
+ * release also reshapes trees that the consumers read (directives,
+ * conditional access, documentation comments, file-scoped namespaces,
+ * deconstruction), so it needs their converters changed with it.
  *
  * Generated with tree-sitter CLI 0.26.5, which reproduces this table byte
  * for byte; 0.27 lays it out differently.
@@ -93,6 +94,16 @@
  *
  * Patch J: `with`, `partial` and `required` in _reserved_identifier, the
  * last two with prec.dynamic(-1). Upstream: f4b0f08.
+ *
+ * scanner.c is patched as well:
+ *   - The second brace of an escaped `{{` is taken with the first, so that
+ *     a third one can open a hole. Upstream: fa9bbdc. (NV-4621, NV-8782)
+ *   - A regular or verbatim string ends at one quote, not at a run of
+ *     them. Upstream: c0170b6. (NV-5920)
+ *   - `$""` pushes an interpolation like any other string, and a hole of a
+ *     raw string opens with the last `$`-count braces of a run. Upstream:
+ *     PR #505. (NV-4621) A run of twice as many, an error in C#, stays
+ *     content, which upstream reads in quadratic time.
  *
  * Upstream-only (informational): the cast-vs-logical-AND fix from
  * upstream PR #430 stops `(a) && (b > 0)` being misparsed as a cast, by
