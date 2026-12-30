@@ -198,11 +198,9 @@ func TestCSharp_ObjectInitializerQualifiedMember(t *testing.T) {
 // contextual keyword and is not in the upstream grammar's
 // _reserved_identifier choice. That defect is the same root cause as
 // NV-4232 (async:/await: as named-arg labels) and is addressed by a
-// follow-up patch. Cases here use non-keyword names; the literal
-// [field] form is covered by TestCSharp13_FieldAsBarewordIdentifier.
-// `[async]` is not covered: keeping `async` out of _reserved_identifier
-// is intentional because that breaks the upstream Async-Lambda corpus
-// test, and the named-arg form (Foo(async: ...)) is the hot path.
+// follow-up patch. Cases here use non-keyword names, but for async-item,
+// which Patch F reads as a name; the literal [field] form is covered by
+// TestCSharp13_FieldAsBarewordIdentifier.
 func TestCSharp12_CollectionExpressionInArgPosition(t *testing.T) {
 	cases := map[string]string{
 		"single-item-middle":    `class C { void M() { db.HashFieldExpire(key, [item], TimeSpan.FromHours(1)); } }`,
@@ -211,6 +209,7 @@ func TestCSharp12_CollectionExpressionInArgPosition(t *testing.T) {
 		"spread":                `class C { void M() { F([..xs, last]); } }`,
 		"empty-as-arg":          `class C { void M() { F([]); } }`,
 		"as-only-arg":           `class C { void M() { F([42]); } }`,
+		"async-item":            `class C { void M() { F([async]); } }`,
 		"nested-in-object-init": `class C { void M() { var x = new Foo { Items = [a, b] }; } }`,
 	}
 	for name, code := range cases {
@@ -316,19 +315,11 @@ func TestCSharp_RefPartialStructModifierOrder(t *testing.T) {
 
 // TestCSharp_PointerDerefParenAndCast verifies NV-4231: unsafe
 // pointer dereference of a parenthesized expression or a cast result
-// parses cleanly. The patch has two parts and this test covers both:
-//
-//  1. Operand widening: _pointer_indirection_expression now accepts
-//     parenthesized_expression and cast_expression, not just
-//     lvalue_expression. Without it, *(p + 1) and *(long*)(ptr + idx)
-//     in argument position fail. Covered by the deref-* / multi-arg-*
-//     cases.
-//
-//  2. Assignment-context conflict declaration: the widened operand
-//     introduces a shift-reduce ambiguity at the trailing `=` for
-//     patterns like *(int*)p = 5, resolved by the
-//     [$.assignment_expression, $.expression] conflict. Covered by
-//     deref-as-rhs and deref-as-lvalue.
+// parses cleanly. _pointer_indirection_expression accepts any unary
+// expression, not just an lvalue_expression, and lists them: the value of
+// a cast there is one of the same operands, so casts nest, and it is
+// narrower than an expression, so *(int*)p = 5 stays an assignment to the
+// dereference.
 //
 // Tracked against upstream issue #363.
 func TestCSharp_PointerDerefParenAndCast(t *testing.T) {
@@ -341,6 +332,48 @@ func TestCSharp_PointerDerefParenAndCast(t *testing.T) {
 		"deref-as-rhs":          `class C { unsafe void M() { x = *(int*)p; } }`,
 		"deref-as-lvalue":       `class C { unsafe void M() { *(int*)p = 5; } }`,
 		"deref-simple":          `class C { unsafe void M() { Set(*p); } }`,
+		"chain-void": `class C { unsafe void M() { Set(*(int*)(void*)p); } }`,
+		"chain-void-lvalue": `class C { unsafe void M() { *(int*)(void*)p = 1; } }`,
+		"chain-address": `class C { unsafe void M() { Set(*(uint*)(byte*)&f); } }`,
+		"chain-address-lvalue": `class C { unsafe void M() { *(uint*)(byte*)&f = 1; } }`,
+		"chain-nint": `class C { unsafe void M() { Set(*(Foo*)(nint)p); } }`,
+		"chain-nint-lvalue": `class C { unsafe void M() { *(Foo*)(nint)p = 1; } }`,
+		"chain-type-name": `class C { unsafe void M() { Set(*(int*)(IntPtr)p); } }`,
+		"chain-type-name-lvalue": `class C { unsafe void M() { *(int*)(IntPtr)p = 1; } }`,
+		"chain-three": `class C { unsafe void M() { Set(*(int*)(byte*)(void*)(nint)p); } }`,
+		"chain-three-lvalue": `class C { unsafe void M() { *(int*)(byte*)(void*)(nint)p = 1; } }`,
+		"chain-paren": `class C { unsafe void M() { Set(*(int*)(void*)(p + 1)); } }`,
+		"chain-paren-lvalue": `class C { unsafe void M() { *(int*)(void*)(p + 1) = 1; } }`,
+		"chain-call": `class C { unsafe void M() { Set(*(int*)(void*)o.Get(x)); } }`,
+		"chain-call-lvalue": `class C { unsafe void M() { *(int*)(void*)o.Get(x) = 1; } }`,
+		"chain-type-parameter": `class C { unsafe void M() { Set(*(T*)(void*)p); } }`,
+		"chain-type-parameter-lvalue": `class C { unsafe void M() { *(T*)(void*)p = 1; } }`,
+		"cast-type-parameter": `class C { unsafe void M() { Set(*(T)p); } }`,
+		"cast-type-parameter-lvalue": `class C { unsafe void M() { *(T)p = 1; } }`,
+		"cast-generic": `class C { unsafe void M() { Set(*(A<B>)p); } }`,
+		"cast-generic-lvalue": `class C { unsafe void M() { *(A<B>)p = 1; } }`,
+		"cast-number": `class C { unsafe void M() { Set(*(int*)0); } }`,
+		"cast-number-lvalue": `class C { unsafe void M() { *(int*)0 = 1; } }`,
+		"cast-hex": `class C { unsafe void M() { Set(*(int*)(ulong)0x10ul); } }`,
+		"cast-hex-lvalue": `class C { unsafe void M() { *(int*)(ulong)0x10ul = 1; } }`,
+		"cast-negative": `class C { unsafe void M() { Set(*(int*)-1); } }`,
+		"cast-negative-lvalue": `class C { unsafe void M() { *(int*)-1 = 1; } }`,
+		"cast-null": `class C { unsafe void M() { Set(*(int*)null); } }`,
+		"cast-null-lvalue": `class C { unsafe void M() { *(int*)null = 1; } }`,
+		"cast-creation": `class C { unsafe void M() { Set(*(T*)new IntPtr(p)); } }`,
+		"cast-creation-lvalue": `class C { unsafe void M() { *(T*)new IntPtr(p) = 1; } }`,
+		"cast-implicit-creation": `class C { unsafe void M() { Set(*(T*)new(p)); } }`,
+		"cast-implicit-creation-lvalue": `class C { unsafe void M() { *(T*)new(p) = 1; } }`,
+		"cast-default": `class C { unsafe void M() { Set(*(int*)default(IntPtr)); } }`,
+		"cast-default-lvalue": `class C { unsafe void M() { *(int*)default(IntPtr) = 1; } }`,
+		"cast-checked": `class C { unsafe void M() { Set(*(int*)checked(p + 1)); } }`,
+		"cast-checked-lvalue": `class C { unsafe void M() { *(int*)checked(p + 1) = 1; } }`,
+		"cast-sizeof": `class C { unsafe void M() { Set(*(byte*)sizeof(T)); } }`,
+		"cast-sizeof-lvalue": `class C { unsafe void M() { *(byte*)sizeof(T) = 1; } }`,
+		"cast-deref": `class C { unsafe void M() { Set(*(int*)*p); } }`,
+		"cast-deref-lvalue": `class C { unsafe void M() { *(int*)*p = 1; } }`,
+		"cast-increment": `class C { unsafe void M() { Set(*(int*)++p); } }`,
+		"cast-increment-lvalue": `class C { unsafe void M() { *(int*)++p = 1; } }`,
 	}
 	for name, code := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -349,6 +382,19 @@ func TestCSharp_PointerDerefParenAndCast(t *testing.T) {
 				t.Errorf("expected prefix_unary_expression in AST: %s", ast)
 			}
 		})
+	}
+}
+
+// A dereferenced chain of casts is one operand, and what surrounds the
+// statement survives it.
+func TestCSharp_PointerDerefCastChain(t *testing.T) {
+	ast := assertCleanParse(t, `class A { unsafe void M(byte* p) { G(); *(int*)(void*)p = 1; H(); } void N() { K(); } } class B { }`)
+	const chain = "(assignment_expression left: (prefix_unary_expression (cast_expression type: (pointer_type type: (predefined_type)) value: (cast_expression type: (pointer_type type: (predefined_type)) value: (identifier)))) right: (integer_literal))"
+	if !strings.Contains(ast, chain) {
+		t.Errorf("want %q in %s", chain, ast)
+	}
+	if got := strings.Count(ast, "(class_declaration "); got != 2 {
+		t.Errorf("%d classes, want 2: %s", got, ast)
 	}
 }
 
@@ -362,12 +408,10 @@ func TestCSharp_PointerDerefParenAndCast(t *testing.T) {
 // reduced *p, applied ++ to that, and had nowhere to attach `= v`,
 // emitting the assignment as a sibling ERROR node.
 //
-// The postfix case needs the dedicated _postfix_incdec_operand rule:
-// the shared postfix_unary_expression recurses through $.expression, so
-// *p can always complete as a deref and take ++ from the enclosing
-// context, and tree-sitter settles that statically rather than leaving
-// it to GLR, which puts it beyond the reach of precedence or a conflict
-// declaration.
+// postfix_unary_expression takes an lvalue_expression directly beside the
+// expression it recurses through. After `* p` that makes ++ a shift that
+// outranks the reduction of the dereference; without it both continuations
+// need a reduction and tree-sitter settles for *p statically.
 //
 // The deref-read and parenthesized-postfix cases are contrast coverage
 // and assert only that they still parse; both the old and the corrected

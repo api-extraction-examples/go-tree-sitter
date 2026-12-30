@@ -18,8 +18,8 @@ done
 ```
 
 That is the same check the updater's guard makes. At the time of writing it
-reports `csharp/parser.c` and `php/parser.c`; trust the command rather than that
-sentence, since a patch can be retired.
+reports `csharp/parser.c`, `golang/parser.c` and `php/parser.c`; trust the
+command rather than that sentence, since a patch can be retired.
 
 ## Unpatched grammar: use the updater
 
@@ -56,6 +56,22 @@ authoritative record of what has to survive, and is detailed enough to re-derive
 each patch. Unified `grammar.js` diffs under `analysis/` are a convenience only:
 `/analysis/` is gitignored, so they are absent from a fresh clone.
 
+The header also names the tree-sitter CLI version, and any flag, that reproduces
+the committed table. Another version numbers the states differently, which hides
+what a patch changed. `npm install tree-sitter-cli@<version>` in a scratch
+directory gets it without touching the installed CLI.
+
+A new upstream revision can reshape trees that parsed before, and a consumer's
+converter reads their shape. Before adopting one, parse real projects with the
+old and the new grammar, in two Go binaries that each link their own table, and
+compare the ERROR and MISSING counts per file and the trees of the files that
+had none. Choose projects that hold much of the construct a patch touches, and
+add generated combinations of it: ordinary C# projects hold next to no pointer
+casts, and showed nothing when a patch broke them. Time long repetitions of a
+construct too, when a scanner changes. Where a revision changes too much, take its fixes one by one instead:
+cherry-pick the grammar change or the scanner change, and name the upstream
+commit in the header so that the next update can retire it.
+
 ## What the guard does if you run it anyway
 
 `downloadGrammar` walks the whole `<lang>/` directory before writing anything. If
@@ -78,7 +94,7 @@ outside the directory that was scanned. It refuses that one write, logs at
 means a bug in that downloader rather than a routine skip.
 
 `update <lang>` exits non-zero when it skips, so a skip is not mistaken for a
-completed update. `update-all` still exits 0, because csharp and php are patched
+completed update. `update-all` still exits 0, because some grammars are patched
 permanently and failing on them would make a non-zero exit its steady state:
 read its log for the skip warnings rather than its exit status.
 
@@ -96,7 +112,7 @@ of setting a flag to a falsey value cannot silently turn the protection off.
 ## After any update
 
 Run the grammar's Go binding tests. For a patched grammar also run the upstream
-corpus with `tree-sitter test`, expecting the full count to pass rather than
-merely no new failures, and confirm every patch in the header block still
-applies. A regenerated table can silently drop one. Update the header block if
-the patch set changed.
+corpus with `tree-sitter test`, expecting every case to pass but those the header
+block records as failing, rather than merely no new failures, and confirm every
+patch in the header block still applies. A regenerated table can silently drop
+one. Update the header block if the patch set changed.

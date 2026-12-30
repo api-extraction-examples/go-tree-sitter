@@ -33,13 +33,18 @@ static inline bool string_eq(String *self, String *other) {
 }
 
 typedef struct {
-    bool end_word_indentation_allowed;
+    // How often the tag's word was found inside a line, up to MAX_COLUMN_CHECKS.
+    uint8_t tags_inside_lines;
     String word;
 } Heredoc;
 
+// To tell where a line starts the lexer reads the line again, so a line that repeats the tag would
+// take quadratic time. After this many tags in one heredoc the character after the tag decides.
+#define MAX_COLUMN_CHECKS 32
+
 #define heredoc_new()                                                                                                  \
     {                                                                                                                  \
-        .end_word_indentation_allowed = false,                                                                         \
+        .tags_inside_lines = 0,                                                                                 \
         .word = array_new(),                                                                                           \
     };
 
@@ -52,7 +57,7 @@ typedef enum { Error, End } ScanContentResult;
 
 static inline void reset_heredoc(Heredoc *heredoc) {
     array_delete(&heredoc->word);
-    heredoc->end_word_indentation_allowed = false;
+    heredoc->tags_inside_lines = 0;
 }
 
 static inline void advance(TSLexer *lexer) { lexer->advance(lexer, false); }
@@ -69,7 +74,7 @@ static unsigned serialize(Scanner *scanner, char *buffer) {
         if (size + 5 + word_size >= TREE_SITTER_SERIALIZATION_BUFFER_SIZE) {
             return 0;
         }
-        buffer[size++] = (char)heredoc->end_word_indentation_allowed;
+        buffer[size++] = (char)heredoc->tags_inside_lines;
         memcpy(&buffer[size], &heredoc->word.size, sizeof(uint32_t));
         size += sizeof(uint32_t);
         if (heredoc->word.size > 0) {
@@ -88,6 +93,7 @@ static void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
     for (uint32_t i = 0; i < scanner->heredocs.size; i++) {
         reset_heredoc(array_get(&scanner->heredocs, i));
     }
+    array_clear(&scanner->heredocs);
 
     if (length == 0) {
         return;
@@ -95,24 +101,17 @@ static void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
 
     uint8_t open_heredoc_count = buffer[size++];
     for (unsigned i = 0; i < open_heredoc_count; i++) {
-        Heredoc *heredoc = NULL;
-        if (i < scanner->heredocs.size) {
-            heredoc = array_get(&scanner->heredocs, i);
-        } else {
-            Heredoc new_heredoc = heredoc_new();
-            array_push(&scanner->heredocs, new_heredoc);
-            heredoc = array_back(&scanner->heredocs);
-        }
-
-        heredoc->end_word_indentation_allowed = buffer[size++];
-        memcpy(&heredoc->word.size, &buffer[size], sizeof(uint32_t));
+        Heredoc heredoc = heredoc_new();
+        heredoc.tags_inside_lines = (uint8_t)buffer[size++];
+        memcpy(&heredoc.word.size, &buffer[size], sizeof(uint32_t));
         size += sizeof(uint32_t);
-        unsigned word_size = heredoc->word.size * sizeof(heredoc->word.contents[0]);
+        unsigned word_size = heredoc.word.size * sizeof(heredoc.word.contents[0]);
         if (word_size > 0) {
-            array_reserve(&heredoc->word, heredoc->word.size);
-            memcpy(heredoc->word.contents, &buffer[size], word_size);
+            array_reserve(&heredoc.word, heredoc.word.size);
+            memcpy(heredoc.word.contents, &buffer[size], word_size);
             size += word_size;
         }
+        array_push(&scanner->heredocs, heredoc);
     }
 
     assert(size == length);
@@ -207,24 +206,11 @@ static inline bool scan_nowdoc_string(Scanner *scanner, TSLexer *lexer) {
         advance(lexer);
         has_consumed_content = true;
 
-        end_tag_matched = (i == heredoc_tag.size - 1 && (iswspace(lexer->lookahead) || lexer->lookahead == ';' ||
-                                                         lexer->lookahead == ',' || lexer->lookahead == ')'));
+        end_tag_matched = (i == heredoc_tag.size - 1 && !is_valid_name_char(lexer));
     }
 
     if (end_tag_matched) {
-        // There may be an arbitrary amount of white space after the end tag
-        while (iswspace(lexer->lookahead) && lexer->lookahead != '\r' && lexer->lookahead != '\n') {
-            advance(lexer);
-            has_consumed_content = true;
-        }
-
-        // Return to allow the end tag parsing if we've encountered an end tag
-        // at a valid position
-        if (lexer->lookahead == ';' || lexer->lookahead == ',' || lexer->lookahead == ')' || lexer->lookahead == '\n' ||
-            lexer->lookahead == '\r') {
-            // , and ) is needed to support heredoc in function arguments
-            return false;
-        }
+        return false;
     }
 
     for (bool has_content = has_consumed_content;; has_content = true) {
@@ -253,9 +239,11 @@ static bool scan_encapsed_part_string(Scanner *scanner, TSLexer *lexer, bool is_
         // While PHP requires the heredoc end tag to be the very first on a new
         // line, there may be an arbitrary amount of whitespace before the
         // closing token However, we should not consume \r or \n
+        uint32_t consumed = 0;
         while (iswspace(lexer->lookahead) && lexer->lookahead != '\r' && lexer->lookahead != '\n') {
             advance(lexer);
             has_consumed_content = true;
+            consumed++;
         }
 
         String heredoc_tag = array_back(&scanner->heredocs)->word;
@@ -268,25 +256,28 @@ static bool scan_encapsed_part_string(Scanner *scanner, TSLexer *lexer, bool is_
             }
             has_consumed_content = true;
             advance(lexer);
+            consumed++;
 
-            end_tag_matched = (i == heredoc_tag.size - 1 && (iswspace(lexer->lookahead) || lexer->lookahead == ';' ||
-                                                             lexer->lookahead == ',' || lexer->lookahead == ')'));
+            end_tag_matched = (i == heredoc_tag.size - 1 && !is_valid_name_char(lexer));
         }
 
-        if (end_tag_matched) {
-            // There may be an arbitrary amount of white space after the end tag
-            // However, we should not consume \r or \n
-            while (iswspace(lexer->lookahead) && lexer->lookahead != '\r' && lexer->lookahead != '\n') {
-                advance(lexer);
-                has_consumed_content = true;
-            }
-
-            // Return to allow the end tag parsing if we've encountered an end
-            // tag at a valid position
-            if (lexer->lookahead == ';' || lexer->lookahead == ',' || lexer->lookahead == ')' ||
-                lexer->lookahead == '\n' || lexer->lookahead == '\r') {
-                // , and ) is needed to support heredoc in function arguments
-                return false;
+        // The closing tag is the first word of its line. The scan also starts inside a line, after
+        // an interpolated variable or expression, where the tag's word is text: `$type HTML page`.
+        if (end_tag_matched && !is_after_variable) {
+            Heredoc *heredoc = array_back(&scanner->heredocs);
+            if (heredoc->tags_inside_lines < MAX_COLUMN_CHECKS) {
+                if (lexer->get_column(lexer) == consumed) {
+                    return false;
+                }
+                heredoc->tags_inside_lines++;
+            } else {
+                while (iswspace(lexer->lookahead) && lexer->lookahead != '\r' && lexer->lookahead != '\n') {
+                    advance(lexer);
+                }
+                if (lexer->lookahead == ';' || lexer->lookahead == ',' || lexer->lookahead == ')' ||
+                    lexer->lookahead == '\n' || lexer->lookahead == '\r') {
+                    return false;
+                }
             }
         }
     }
@@ -465,7 +456,8 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
         array_delete(&word);
 
         lexer->mark_end(lexer);
-        array_delete(&array_pop(&scanner->heredocs).word);
+        Heredoc doc = array_pop(&scanner->heredocs);
+        array_delete(&doc.word);
         return true;
     }
 

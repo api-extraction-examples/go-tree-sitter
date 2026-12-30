@@ -82,10 +82,11 @@ _argument_name: $ => seq(
 ),
 ```
 
-C# has two rules serving this role:
+C# has three rules serving this role:
 
-- `_reserved_identifier`, the general keyword-as-bareword-identifier list. Upstream maintains this one; the local patch that used to extend it has been retired (see the precedence note below).
+- `_reserved_identifier`, the general keyword-as-bareword-identifier list. Upstream maintains this one; a local patch (Patch J) extends it with `with`, `partial` and `required`.
 - `_argument_name_keyword` (Patch C), a surgical list for named-argument labels only, and still a local patch. `async` and `await` live here rather than in `_reserved_identifier`, because the upstream Async-Lambda corpus test depends on `async` reducing as a `(modifier)` in lambda position. Widening the general list would break it.
+- `lvalue_expression`, where a `prec(-2)` alternative reads `async` as a plain name (Patch F). The negative precedence leaves the modifier reading to a lambda.
 
 That split is the general lesson: prefer the narrowest rule that covers the failing context. A keyword valid as an argument label is not necessarily valid as a bareword everywhere.
 
@@ -159,7 +160,7 @@ The response is the key diagnostic:
 
 The competing rule is **left-recursive through a broad rule** such as `$.expression`. Both readings are complete parses of the same span, so the ambiguity is resolved when the tables are built rather than left to runtime.
 
-In C#, `postfix_unary_expression` is `seq($.expression, choice('++', '--', '!'))`, and `expression` includes `lvalue_expression`, which includes the aliased pointer indirection. So `*p` can always reduce as a deref and then be consumed as the `$.expression` of an outer postfix. The parser never needs the alternative, so it never keeps it.
+In C#, `postfix_unary_expression` was, upstream, `seq($.expression, choice('++', '--', '!'))`, and `expression` includes `lvalue_expression`, which includes the aliased pointer indirection. So `*p` can always reduce as a deref and then be consumed as the `$.expression` of an outer postfix. The parser never needs the alternative, so it never keeps it.
 
 Precedence cannot arbitrate a decision that was never left open. This is the trap: raising precedence looks like the obvious fix and silently does nothing.
 
@@ -198,7 +199,9 @@ Three properties make this work:
 2. **A distinguishable LR item.** `* _postfix_incdec_operand` is its own production, so precedence has something to rank.
 3. **Aliased.** Consumers still see `postfix_unary_expression`; no new node kind enters the public AST.
 
-Note the asymmetry in that example. The prefix case (`*--p`) needed only `$.prefix_unary_expression` added to the operand choice, because prefix rules are not left-recursive. Only the postfix side needed a dedicated production. Do not assume the mirrored case needs the same treatment.
+That production has since been replaced by a cheaper form of the same idea, which covers the whole family (`*a.b`, `*a[i]`, `*F()`, `*p++`) at once: each left-recursive postfix rule takes the operand's kinds directly beside the broad one, `field('expression', postfixOperand($))`. After `* a`, continuing the access is then a shift, which its precedence can rank above the reduction of `* a`, where before both needed a reduction. No alias and no extra rule is needed. The call rule takes a shorter list than `postfixOperand($)`, with a declared conflict against the call of a pattern. Prefer it when several postfix rules share the problem. The postfix rules must take every kind of operand that the prefix rule lists and an access may follow, not only the lvalue: a first version took three kinds, and `*(int*)new P(p).Q()` silently read as `(*(int*)new P(p)).Q()`, without an ERROR. Compare trees, not only error counts.
+
+The example's `$.prefix_unary_expression` and `$.cast_expression` have since given way to rules of their own, `_pointer_unary_operand` and `_pointer_cast_expression`. A prefix rule is not left-recursive, but `prefix_unary_expression` and `cast_expression` end in `$.expression`, which is costly under `*` (see the cost check). Check what an operand ends in, not only what it starts with.
 
 ### Cost check
 
@@ -208,7 +211,7 @@ A dedicated production can inflate the parse tables. Compare before and after:
 grep -E "#define (STATE_COUNT|LARGE_STATE_COUNT)" src/parser.c
 ```
 
-The pointer-deref fix cost 12 states (13413 to 13425), which is negligible. A jump of thousands means the new rule is ambiguous against much more of the grammar than intended; narrow the operand.
+The pointer-deref fix cost 12 states (13413 to 13425), which is negligible. A jump of thousands means the new rule is ambiguous against much more of the grammar than intended; narrow the operand. The usual cause is an operand that ends in the broad rule: admitting `$.cast_expression`, whose value is `$.expression`, under `*` copied the whole expression grammar and cost 4,900 states. A cast rule of its own, whose value is one of the operand's own rules, itself included, brings that down to far less. List every operand the broad rule admitted: a first version left out the nested cast, and `*(int*)(void*)p`, which had parsed, became an ERROR.
 
 ### Watch for corrected nesting elsewhere
 
@@ -219,7 +222,7 @@ Fixing the nesting changes the tree for source that already parsed. `f(*p++)` pr
 ## After fixing, either class
 
 1. Regenerate: `tree-sitter generate`
-2. Run the upstream corpus: `tree-sitter test` (expect the full count to pass, not merely "no new failures")
+2. Run the upstream corpus: `tree-sitter test` (expect every case to pass but those the `parser.c` header records as failing, not merely "no new failures")
 3. Re-run the class-1 keyword sweep, or the class-2 does/does-not-fail table, and confirm zero failures
 4. Confirm every other local patch still works; a regenerated table can silently drop one
 5. Add regression tests to the corpus
@@ -227,7 +230,7 @@ Fixing the nesting changes the tree for source that already parsed. `f(*p++)` pr
 
 ## Re-applying local patches on an upstream bump
 
-The authoritative record of the patch set is the "Locally patched" header block at the top of `<lang>/parser.c`. That block is tracked, and it describes every local divergence in enough detail to re-derive it.
+The authoritative record of the patch set is the "Locally patched" header block at the top of `<lang>/parser.c`. That block is tracked, and it describes every local divergence in enough detail to re-derive it. It also names the revision and CLI version to generate from, which for golang is not the pin.
 
 A unified `grammar.js` diff may also sit under `analysis/`, which is faster to apply. Treat it as a convenience, not a source of truth: `/analysis/` is listed in `.gitignore`, so that file is never committed and will be absent from a fresh clone.
 

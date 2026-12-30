@@ -100,9 +100,9 @@ func root(args []string) error {
 
 		// A caller naming a single grammar asked for that grammar, and an exit
 		// status alone would not otherwise distinguish a skip from a completed
-		// update. update-all deliberately does not do this: csharp and php are
-		// patched permanently, so failing the run on one of them would make a
-		// non-zero exit its steady state.
+		// update. update-all deliberately does not do this: some grammars
+		// are patched permanently, so failing the run on one of them would make
+		// a non-zero exit its steady state.
 		if !updated {
 			return fmt.Errorf("%s was left untouched; see the warning above", args[1])
 		}
