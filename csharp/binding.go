@@ -1,6 +1,6 @@
 package csharp
 
-//#cgo CFLAGS: -Wno-trigraphs
+//#cgo CFLAGS: -Wno-trigraphs -fno-strict-aliasing
 //#include "tree_sitter/parser.h"
 //TSLanguage *tree_sitter_c_sharp();
 import "C"

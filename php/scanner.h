@@ -456,8 +456,8 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
         array_delete(&word);
 
         lexer->mark_end(lexer);
-        Heredoc doc = array_pop(&scanner->heredocs);
-        array_delete(&doc.word);
+        array_delete(&array_back(&scanner->heredocs)->word);
+        (void)array_pop(&scanner->heredocs);
         return true;
     }
 
