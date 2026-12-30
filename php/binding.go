@@ -1,5 +1,6 @@
 package php
 
+//#cgo CFLAGS: -fno-strict-aliasing
 //#include "tree_sitter/parser.h"
 //TSLanguage *tree_sitter_php();
 import "C"

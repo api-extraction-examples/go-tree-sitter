@@ -61,9 +61,15 @@
  *     the state that end_word_indentation_allowed left unused. Upstream
  *     solves this with a new-line token of the scanner in v0.26.0.
  *   - deserialize clears the heredoc stack, which grew by an entry per
- *     heredoc until the saved state overflowed; HEREDOC_END keeps the
- *     popped entry while deleting it. Upstream: dfa413f and 8b7d062, in
+ *     heredoc until the saved state overflowed. Upstream: dfa413f, in
  *     v0.25.0.
+ *   - HEREDOC_END deletes the word of the last entry in place and then pops
+ *     it. Upstream (8b7d062) pops into a local and deletes that through the
+ *     cast in array_delete, a store gcc -O2 drops under strict aliasing, so
+ *     that it frees an uninitialized pointer.
+ *
+ * binding.go compiles with -fno-strict-aliasing for the same casts of
+ * tree_sitter/array.h; csharp/binding.go does too.
  *
  * Generated with tree-sitter CLI 0.25.10 and `--abi 14`, which reproduces
  * this table byte for byte.

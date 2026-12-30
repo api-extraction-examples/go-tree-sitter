@@ -116,3 +116,15 @@ corpus with `tree-sitter test`, expecting every case to pass but those the heade
 block records as failing, rather than merely no new failures, and confirm every
 patch in the header block still applies. A regenerated table can silently drop
 one. Update the header block if the patch set changed.
+
+A change to a scanner has to pass on Linux too, where cgo uses gcc: its
+optimizer breaks code that clang on macOS compiles as meant, and sanitizers
+built with clang do not see it. The macros of `tree_sitter/array.h` cast every
+array to one struct type, so give the binding of a patched scanner
+`-fno-strict-aliasing`, read gcc's warnings (`-Wall`), and run the tests in a
+container:
+
+```bash
+tar c --exclude .git . | docker run --rm -i golang:1.27 \
+  sh -c 'mkdir /r && tar x -C /r && cd /r && go test ./<lang>'
+```
